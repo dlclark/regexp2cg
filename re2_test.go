@@ -29,6 +29,20 @@ func TestRE2NamedAscii_Concat(t *testing.T) {
 	runMatch(t, pattern, exec, "5", " 0: 5")
 }
 
+func TestRE2NamedDigitAndSpace(t *testing.T) {
+	pattern := `[[:digit:]][[:space:]]`
+	exec := generateAndCompile(t, pattern, syntax.RE2)
+	runMatch(t, pattern, exec, "5\v", ` 0: 5\x0b`)
+	runNoMatch(t, pattern, exec, "߀ ")
+	runNoMatch(t, pattern, exec, "5\u00a0")
+}
+
+func TestRE2Ungreedy(t *testing.T) {
+	pattern := `(?U)<.*>`
+	exec := generateAndCompile(t, pattern, syntax.RE2)
+	runMatch(t, pattern, exec, "<a><b>", " 0: <a>")
+}
+
 func TestRE2Dollar_Singleline(t *testing.T) {
 	// PCRE allows for \n after the $ and RE2 doesn't
 	pattern := `^ac$\n`
@@ -89,6 +103,29 @@ func TestRE2Word(t *testing.T) {
 
 	exec = generateAndCompile(t, `\W`, syntax.RE2)
 	runMatch(t, `\W`, exec, "å", " 0: \\xc3\\xa5")
+}
+
+func TestRE2WordBoundary(t *testing.T) {
+	pattern := `\bfoo\B`
+	exec := generateAndCompile(t, pattern, syntax.RE2|syntax.IgnoreCase|syntax.Unicode)
+	runMatch(t, pattern, exec, "Kfoo_", " 0: foo")
+	runNoMatch(t, pattern, exec, "xfoo_")
+	runNoMatch(t, pattern, exec, "fooſ")
+}
+
+func TestRE2ClassSubtraction(t *testing.T) {
+	for _, pattern := range []string{`[\w\W-[\w]]`, `[\w\W-[\w]]+`} {
+		exec := generateAndCompile(t, pattern, syntax.RE2)
+		runNoMatch(t, pattern, exec, "a")
+		runMatch(t, pattern, exec, "a!b", " 0: !")
+	}
+}
+
+func TestRE2RepeatedNonWordIgnoreCase(t *testing.T) {
+	pattern := `(?i)\W{2}`
+	exec := generateAndCompile(t, pattern, syntax.RE2)
+	runNoMatch(t, pattern, exec, "K!")
+	runMatch(t, pattern, exec, "K!!", " 0: !!")
 }
 
 func TestRegularWord(t *testing.T) {

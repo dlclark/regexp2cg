@@ -1,4 +1,4 @@
-github.com/dlclark/regexp2/v2 v2.15.0 h1:7RSGElS8SAn31aSs31sLVHriJj93ev4DClV544W/l6M=
-github.com/dlclark/regexp2/v2 v2.15.0/go.mod h1:avUrQvPaLz2DrFNHJF0taWAFFX2C1GMSSoeiqFjcBmU=
+github.com/dlclark/regexp2/v2 v2.16.0 h1:4YNQCnh9Pys5cl27TBo3pzE8ln4/kQrBd7EeeOF56sM=
+github.com/dlclark/regexp2/v2 v2.16.0/go.mod h1:avUrQvPaLz2DrFNHJF0taWAFFX2C1GMSSoeiqFjcBmU=
 github.com/pkg/errors v0.9.1 h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
 github.com/pkg/errors v0.9.1/go.mod h1:bwawxfHBFNV+L2hUp1rHADufV3IMtnDRdf1r5NINEl0=

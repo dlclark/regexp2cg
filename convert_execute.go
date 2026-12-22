@@ -47,10 +47,10 @@ func (c *converter) emitExecute(rm *regexpData) {
 		return
 	}
 
-	if root.T == syntax.NtMulti || root.T == syntax.NtOne || root.T == syntax.NtNotone || root.T == syntax.NtSet {
-		// If the whole expression is just one or more characters, we can rely on the FindOptimizations spitting out
-		// an IndexOf that will find the exact sequence or not, and we don't need to do additional checking beyond that.
-
+	// With NoSearch, FindFirstChar only checks the length. That's sufficient
+	// for the full character set, but a subtraction still needs to be tested.
+	setMatched := root.T == syntax.NtSet && (rm.Tree.FindOptimizations.FindMode != syntax.NoSearch || root.Set.Equals(syntax.AnyClass()))
+	if root.T == syntax.NtMulti || root.T == syntax.NtOne || root.T == syntax.NtNotone || setMatched {
 		op := "+"
 		if rtl {
 			op = "-"
@@ -233,7 +233,8 @@ func (c *converter) emitExecuteNode(rm *regexpData, node *syntax.RegexNode, subs
 		c.emitExecuteAnchors(rm, node)
 		return
 
-	case syntax.NtBoundary, syntax.NtNonboundary, syntax.NtECMABoundary, syntax.NtNonECMABoundary:
+	case syntax.NtBoundary, syntax.NtNonboundary, syntax.NtECMABoundary, syntax.NtNonECMABoundary,
+		syntax.NtASCIIBoundary, syntax.NtNonASCIIBoundary:
 		c.emitExecuteBoundary(rm, node)
 		return
 
@@ -908,7 +909,7 @@ func (c *converter) emitExecuteSingleCharLazy(rm *regexpData, node *syntax.Regex
 			c.sliceInputSpan(rm, false)
 		} else if len(iterationCount) == 0 &&
 			node.T == syntax.NtSetlazy &&
-			node.Set.IsAnything() &&
+			node.Set.Equals(syntax.AnyClass()) &&
 			literalNode != nil &&
 			c.tryEmitExecuteIndexOf(rm, literalNode, rm.sliceSpan, false, false, new(int), &indexOfExpr) {
 			// e.g. ".*?string" with RegexOptions.Singleline
@@ -1005,7 +1006,7 @@ func (c *converter) emitExecuteSingleCharAtomicLoop(rm *regexpData, node *syntax
 	if rtl {
 		c.transferSliceStaticPosToPos(rm, false) // we don't use static position for rtl
 
-		if node.IsSetFamily() && maxIterations == math.MaxInt32 && node.Set.IsAnything() {
+		if node.IsSetFamily() && maxIterations == math.MaxInt32 && node.Set.Equals(syntax.AnyClass()) {
 			// If this loop will consume the remainder of the input, just set the iteration variable
 			// to pos directly rather than looping to get there.
 			c.writeLineFmt("%s = pos", iterationLocal)
@@ -1032,7 +1033,7 @@ func (c *converter) emitExecuteSingleCharAtomicLoop(rm *regexpData, node *syntax
 				}
 				`, maxClause, iterationLocal, expr)
 		}
-	} else if node.IsSetFamily() && maxIterations == math.MaxInt32 && node.Set.IsAnything() {
+	} else if node.IsSetFamily() && maxIterations == math.MaxInt32 && node.Set.Equals(syntax.AnyClass()) {
 		// .* was used with RegexOptions.Singleline, which means it'll consume everything.  Just jump to the end.
 		// The unbounded constraint is the same as in the Notone case above, done purely for simplicity.
 
@@ -1157,7 +1158,7 @@ func (c *converter) emitExecuteSingleCharRepeater(rm *regexpData, node *syntax.R
 		c.writeLineFmt("for i:=0; i < %v; i++ {", iterations)
 		c.emitExecuteSingleChar(rm, node, true, nil, false)
 		c.writeLine("}")
-	} else if node.IsSetFamily() && node.Set.IsAnything() {
+	} else if node.IsSetFamily() && node.Set.Equals(syntax.AnyClass()) {
 		// This is a repeater for anything, which means we only care about length and can jump past that length.
 		if emitLengthCheck {
 			c.emitSpanLengthCheck(rm, iterations, nil)
@@ -1426,13 +1427,17 @@ func (c *converter) emitExecuteBoundary(rm *regexpData, node *syntax.RegexNode) 
 		call = "!r.IsBoundary"
 	case syntax.NtNonboundary:
 		call = "r.IsBoundary"
-	case syntax.NtECMABoundary:
+	case syntax.NtECMABoundary, syntax.NtASCIIBoundary:
 		call = "!r.IsECMABoundaryWithOptions"
-	case syntax.NtNonECMABoundary:
+	case syntax.NtNonECMABoundary, syntax.NtNonASCIIBoundary:
 		call = "r.IsECMABoundaryWithOptions"
 	}
-	if node.T == syntax.NtECMABoundary || node.T == syntax.NtNonECMABoundary {
+	switch node.T {
+	case syntax.NtECMABoundary, syntax.NtNonECMABoundary:
 		options = ", " + getOptString(node.Options&(syntax.IgnoreCase|syntax.Unicode))
+	case syntax.NtASCIIBoundary, syntax.NtNonASCIIBoundary:
+		// Without case folding, the ECMAScript word characters are exactly RE2's [0-9A-Za-z_].
+		options = ", regexp2.None"
 	}
 
 	end := ""
@@ -3318,6 +3323,8 @@ func describeNode(rm *regexpData, node *syntax.RegexNode) string {
 		return "Match if at the beginning of a line."
 	case syntax.NtBoundary:
 		return `Match if at a word boundary.`
+	case syntax.NtASCIIBoundary:
+		return `Match if at an ASCII word boundary.`
 	case syntax.NtCapture:
 		if node.M == -1 && node.N != -1 {
 			return fmt.Sprintf(`Non-capturing balancing group. Uncaptures the %s.`, describeCapture(rm, node.N))
@@ -3356,6 +3363,8 @@ func describeNode(rm *regexpData, node *syntax.RegexNode) string {
 		return fmt.Sprintf(`Match the string %#v%s.`, string(node.Str), direction)
 	case syntax.NtNonboundary:
 		return `Match if at anything other than a word boundary.`
+	case syntax.NtNonASCIIBoundary:
+		return `Match if at anything other than an ASCII word boundary.`
 	case syntax.NtNonECMABoundary:
 		return `Match if at anything other than a word boundary (according to ECMAScript rules).`
 	case syntax.NtNothing:

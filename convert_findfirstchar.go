@@ -333,6 +333,7 @@ func findTrailingAnchor(node *syntax.RegexNode) syntax.NodeType {
 			}
 			return syntax.NtUnknown
 		case syntax.NtBeginning, syntax.NtBol, syntax.NtBoundary, syntax.NtECMABoundary,
+			syntax.NtASCIIBoundary, syntax.NtNonASCIIBoundary,
 			syntax.NtEnd, syntax.NtEndZ, syntax.NtEol, syntax.NtNonboundary,
 			syntax.NtNonECMABoundary, syntax.NtStart, syntax.NtNegLook, syntax.NtPosLook:
 			return node.T
@@ -405,6 +406,7 @@ func computeMaxLength(node *syntax.RegexNode) int {
 		return computeMaxLength(node.Children[0])
 	case syntax.NtEmpty, syntax.NtResetCapture, syntax.NtNothing, syntax.NtUpdateBumpalong,
 		syntax.NtBeginning, syntax.NtBol, syntax.NtBoundary, syntax.NtECMABoundary,
+		syntax.NtASCIIBoundary, syntax.NtNonASCIIBoundary,
 		syntax.NtEnd, syntax.NtEndZ, syntax.NtEol, syntax.NtNonboundary,
 		syntax.NtNonECMABoundary, syntax.NtStart, syntax.NtNegLook, syntax.NtPosLook:
 		return 0
@@ -587,7 +589,7 @@ func (c *converter) emitFixedSet_LeftToRight(rm *regexpData) {
 	// for the case of the starting set being anything (e.g. '.' with SingleLine), as in that case it'll always match
 	// the first char.
 	setIndex := 0
-	canUseIndexOf := !primarySet.Set.Equals(syntax.NotNewLineClass()) && !primarySet.Set.IsAnything()
+	canUseIndexOf := !primarySet.Set.Equals(syntax.NotNewLineClass()) && !primarySet.Set.Equals(syntax.AnyClass())
 
 	needLoop := !canUseIndexOf || setsToUse > 1
 
@@ -665,28 +667,16 @@ func (c *converter) emitFixedSet_LeftToRight(rm *regexpData) {
 						`, indexOf)
 			rm.noMatchFoundLabelNeeded = true
 
-			if setsToUse > 1 {
-				// Of the remaining sets we're going to check, find the maximum distance of any of them.
-				// If it's further than the primary set we checked, we need a bounds check.
-				maxDistance := sets[1].Distance
-				for i := 2; i < setsToUse; i++ {
-					if sets[i].Distance > maxDistance {
-						maxDistance = sets[i].Distance
-					}
-
-					if maxDistance > primarySet.Distance {
-						numRemainingSets := setsToUse - 1
-						c.writeLineFmt(`// The primary set being searched for was found. %v more set(s) will be checked so as
-								 // to minimize the number of places TryMatchAtCurrentPosition is run unnecessarily.
-								 // Make sure everything fits in the remainder of the input.
-								 if i+%v >= len(span) {
-									goto NoMatchFound
-								 }
-								 `, numRemainingSets, maxDistance)
-						rm.noMatchFoundLabelNeeded = true
-
-					}
-				}
+			// The search can advance i past the loop bound. Check that the
+			// furthest remaining set still fits before indexing the span.
+			maxDistance := primarySet.Distance
+			for _, set := range sets[1:setsToUse] {
+				maxDistance = max(maxDistance, set.Distance)
+			}
+			if maxDistance > primarySet.Distance {
+				c.writeLineFmt(`if i+%v >= len(span) {
+					goto NoMatchFound
+				}`, maxDistance)
 			}
 		} else {
 			c.writeLineFmt(`i := %v
@@ -1116,7 +1106,8 @@ func (c *converter) emitMatchCharacterClass(rm *regexpData, set *syntax.CharSet,
 	// First, see if the char class is a built-in one for which there's a better function
 	// we can just call directly.
 
-	if set.IsAnything() {
+	// IsAnything can describe the base class before a subtraction.
+	if set.Equals(syntax.AnyClass()) {
 		// This assumes chExpr never has side effects.
 		if negate {
 			return "false"
