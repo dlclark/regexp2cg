@@ -62,6 +62,22 @@ func TestIgnoreCaseAlternationMatchesWholeBranch(t *testing.T) {
 	runMatch(t, pattern, exec, "'RE", " 0: 'RE")
 }
 
+func TestGeneratedInlineOptionsInConditionalBranches(t *testing.T) {
+	pattern := `(?(cat)(?i:CAT)|(?i)dog)s`
+	exec := generateAndCompile(t, pattern, 0)
+	runMatch(t, pattern, exec, "cats", " 0: cats")
+	runMatch(t, pattern, exec, "DOGs", " 0: DOGs")
+	runNoMatch(t, pattern, exec, "DOGS")
+}
+
+func TestGeneratedNestedConditional(t *testing.T) {
+	pattern := `(?(?=c)(?(?=(?<prefix>ca))(?i:CAT)|cog)|dog)`
+	exec := generateAndCompile(t, pattern, 0)
+	runMatch(t, pattern, exec, "caT", " 1: ca")
+	runMatch(t, pattern, exec, "cog", " 0: cog")
+	runMatch(t, pattern, exec, "dog", " 0: dog")
+}
+
 func TestGeneratedAlternationWithNegatedPrefix(t *testing.T) {
 	// regexp2 issue #119: the starting-character search must retain the
 	// literal branch when another branch starts with a negated character.

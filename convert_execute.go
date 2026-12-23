@@ -2734,11 +2734,13 @@ func (c *converter) emitExecuteExpressionConditional(rm *regexpData, node *synta
 		c.writeLineFmt("_ = %s", resumeAt)
 	}
 
+	// Declare saved positions at function entry so an outer branch can jump past this conditional.
 	// If the condition expression has captures, we'll need to uncapture them in the case of no match.
 	var startingCapturePos string
 	if rm.Analysis.MayContainCapture(condition) {
 		startingCapturePos = rm.reserveName("conditionalexpression_starting_capturepos")
-		c.writeLineFmt("%v := r.Crawlpos()", startingCapturePos)
+		rm.addLocalDec(fmt.Sprint(startingCapturePos, " := 0"))
+		c.writeLineFmt("%s = r.Crawlpos()", startingCapturePos)
 	}
 
 	// Emit the condition expression.  Route any failures to after the yes branch.  This code is almost
@@ -2749,7 +2751,8 @@ func (c *converter) emitExecuteExpressionConditional(rm *regexpData, node *synta
 
 	// Save off pos.  We'll need to reset this upon successful completion of the lookaround.
 	startingPos := rm.reserveName("conditionalexpression_starting_pos")
-	c.writeLineFmt("%s := pos\n", startingPos)
+	rm.addLocalDec(fmt.Sprint(startingPos, " := 0"))
+	c.writeLineFmt("%s = pos\n", startingPos)
 	startingSliceStaticPos := rm.sliceStaticPos
 
 	// Emit the condition. The condition expression is a zero-width assertion, which is atomic,
