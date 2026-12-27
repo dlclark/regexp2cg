@@ -59,7 +59,7 @@ func tryAnalyze(node *syntax.RegexNode, results *analysisResults, isAtomicByAnce
 		// after examining the children.
 		if node.T == syntax.NtAlternate ||
 			(node.M != node.N &&
-				(node.T == syntax.NtLoop || node.T == syntax.NtLazyloop ||
+				(node.T == syntax.NtLoop || node.T == syntax.NtLazyloop || node.T == syntax.NtNestedloop ||
 					node.T == syntax.NtOneloop || node.T == syntax.NtNotoneloop || node.T == syntax.NtSetloop ||
 					node.T == syntax.NtOnelazy || node.T == syntax.NtNotonelazy || node.T == syntax.NtSetlazy)) {
 
@@ -74,7 +74,7 @@ func tryAnalyze(node *syntax.RegexNode, results *analysisResults, isAtomicByAnce
 		isAtomicBySelf = true
 	case syntax.NtCapture, syntax.NtResetCapture:
 		results.containsCapture[node] = struct{}{}
-	case syntax.NtLoop, syntax.NtLazyloop:
+	case syntax.NtLoop, syntax.NtLazyloop, syntax.NtNestedloop:
 		isInLoop = true
 	}
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dlclark/regexp2/v2/syntax"
 	"github.com/pkg/errors"
@@ -376,4 +378,37 @@ func TestGeneratedGreedyLoopBeforeNegatedRange(t *testing.T) {
 	runMatch(t, pattern, binary, "a!xbcx", " 0: a!x")
 	runMatch(t, pattern, binary, "aéx", ` 0: a\xc3\xa9x`)
 	runNoMatch(t, pattern, binary, "abcdx")
+}
+
+func TestGeneratedNestedQuantifierOrder(t *testing.T) {
+	pattern := `(?:a{2,4})+`
+	binary := generateAndCompile(t, pattern, syntax.RE2)
+	runMatch(t, pattern, binary, "aaaaa", " 0: aaaa")
+
+	pattern = `^(?:.{2,4}?){1,2}?a`
+	binary = generateAndCompile(t, pattern, syntax.ECMAScript)
+	runMatch(t, pattern, binary, "bbbaa", " 0: bbbaa")
+}
+
+func TestGeneratedNestedQuantifierBacktracking(t *testing.T) {
+	pattern := `^(?:a{2,4})+(?:a|aa)$`
+	binary := generateAndCompile(t, pattern, syntax.RE2)
+	runMatch(t, pattern, binary, "aaaaa", " 0: aaaaa")
+
+	// A failed suffix must not retry every partition of the same run.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	input := strings.Repeat("a", 200) + "x"
+	out, err := exec.CommandContext(ctx, binary, input).CombinedOutput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	validateNoMatch(t, pattern, string(out), input)
+}
+
+func TestGeneratedNestedQuantifierInCaptureLoop(t *testing.T) {
+	pattern := `^((?:[ab]{2,4})+){2}$`
+	binary := generateAndCompile(t, pattern, syntax.RE2)
+	// The first capture must give back a rune so the second can match two.
+	runMatch(t, pattern, binary, "ababa", " 1: ba")
 }

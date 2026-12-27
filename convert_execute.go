@@ -278,6 +278,10 @@ func (c *converter) emitExecuteNode(rm *regexpData, node *syntax.RegexNode, subs
 		c.emitExecuteSingleCharAtomicLoop(rm, node, emitLengthChecksIfRequired)
 		return
 
+	case syntax.NtNestedloop:
+		c.emitExecuteNestedLoop(rm, node)
+		return
+
 	case syntax.NtLoop:
 		c.emitExecuteLoop(rm, node)
 		return
@@ -3353,6 +3357,8 @@ func describeNode(rm *regexpData, node *syntax.RegexNode) string {
 		return "Match if at the end of a line."
 	case syntax.NtGrapheme:
 		return "Match one Unicode extended grapheme cluster."
+	case syntax.NtNestedloop:
+		return "Match nested quantifiers in backtracking order."
 	case syntax.NtLoop, syntax.NtLazyloop:
 		if node.M == 0 && node.N == 1 {
 			ty := "lazy"

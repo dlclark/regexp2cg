@@ -358,7 +358,7 @@ func computeMaxLength(node *syntax.RegexNode) int {
 			return -1
 		}
 		return node.N
-	case syntax.NtLazyloop, syntax.NtLoop:
+	case syntax.NtLazyloop, syntax.NtLoop, syntax.NtNestedloop:
 		if node.N == math.MaxInt32 {
 			return -1
 		}
