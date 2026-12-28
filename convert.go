@@ -218,11 +218,16 @@ func (c *converter) addRegexp(sourceLocation, name string, txt string, opt synta
 	if err != nil {
 		return err
 	}
+	maxNestingDepth, err := getIntegerCompileOption(compileOptions, "OptionMaxNestingDepth", syntax.DefaultMaxNestingDepth)
+	if err != nil {
+		return err
+	}
 
 	// parse pattern
 	tree, err := syntax.Parse(txt, syntax.ParseOptions{
 		RegexOptions:         opt,
 		MaintainCaptureOrder: maintainCaptureOrder,
+		MaxNestingDepth:      maxNestingDepth,
 		CodeGen:              true,
 	})
 	if err != nil {
@@ -312,19 +317,23 @@ func (c *converter) emitExecuteFunction(rm *regexpData) {
 }
 
 func getMaxBacktrackingStackSize(compileOptions []string) (int, error) {
-	limit := regexp2.DefaultOptimizationOptions.MaxBacktrackingStackSize
-	const prefix = "regexp2.OptionMaxBacktrackingStackSize("
+	return getIntegerCompileOption(compileOptions, "OptionMaxBacktrackingStackSize", regexp2.DefaultOptimizationOptions.MaxBacktrackingStackSize)
+}
+
+func getIntegerCompileOption(compileOptions []string, name string, defaultValue int) (int, error) {
+	limit := defaultValue
+	prefix := "regexp2." + name + "("
 	for _, option := range compileOptions {
 		if !strings.HasPrefix(option, prefix) || !strings.HasSuffix(option, ")") {
 			continue
 		}
 		expr, err := parser.ParseExpr(strings.TrimSuffix(strings.TrimPrefix(option, prefix), ")"))
 		if err != nil {
-			return 0, errors.Wrap(err, "invalid OptionMaxBacktrackingStackSize")
+			return 0, errors.Wrap(err, "invalid "+name)
 		}
 		limit, err = evalIntegerConstant(expr)
 		if err != nil {
-			return 0, errors.Wrap(err, "OptionMaxBacktrackingStackSize must be a constant integer")
+			return 0, errors.Wrap(err, name+" must be a constant integer")
 		}
 	}
 	return limit, nil
@@ -445,6 +454,7 @@ var optNames = []string{
 }
 
 var runtimeCompileOptionNames = []string{
+	"OptionMaxNestingDepth",
 	"OptionMaxBacktrackingStackSize",
 	"OptionMaxCachedRuneBufferLength",
 	"OptionMaxCachedReplaceBufferLength",
@@ -530,7 +540,15 @@ func getCaps(tree *syntax.RegexTree) (caps map[int]int, capSize int) {
 	return caps, capSize
 }
 
+// Surrogate code units are valid regexp2 inputs but cannot round-trip through a Go string.
+func hasInvalidRune(chars []rune) bool {
+	return slices.ContainsFunc(chars, func(ch rune) bool { return !utf8.ValidRune(ch) })
+}
+
 func getRuneSliceLiteral[T []rune | string](in T) string {
+	if chars, ok := any(in).([]rune); ok && hasInvalidRune(chars) {
+		return "[]rune{" + getRuneLiteralParams(chars) + "}"
+	}
 	return fmt.Sprintf("[]rune(%#v)", string(in))
 }
 
@@ -563,7 +581,8 @@ func shouldUseSearchValues(chars []rune) bool {
 	// - There are more than 5 characters in the needle, or
 	// - There are only 4 or 5 characters in the needle and they're all ASCII.
 	if len(chars) > 5 {
-		return true
+		// NewRuneSearchValues takes a string.
+		return !hasInvalidRune(chars)
 	}
 
 	if len(chars) < 4 {
@@ -600,12 +619,9 @@ func (c *converter) emitIndexOfChars(chars []rune, negate bool, spanName string)
 		return fmt.Sprintf("helpers.%s2(%s, %s, %s)", indexOfAnyName, spanName, getGoLiteral(chars[0]), getGoLiteral(chars[1]))
 	case 3:
 		return fmt.Sprintf("helpers.%s3(%s, %s, %s, %s)", indexOfAnyName, spanName, getGoLiteral(chars[0]), getGoLiteral(chars[1]), getGoLiteral(chars[2]))
-	case 4, 5:
-		if shouldUseSearchValues(chars) {
-			return fmt.Sprintf("%s.%s(%s)", c.emitSearchValues(chars, ""), indexOfAnyName, spanName)
-		} else {
-			return fmt.Sprintf("helpers.%s(%s, %s)", indexOfAnyName, spanName, getRuneSliceLiteral(chars))
-		}
+	}
+	if !shouldUseSearchValues(chars) {
+		return fmt.Sprintf("helpers.%s(%s, %s)", indexOfAnyName, spanName, getRuneSliceLiteral(chars))
 	}
 	return fmt.Sprintf("%s.%s(%s)", c.emitSearchValues(chars, ""), indexOfAnyName, spanName)
 }

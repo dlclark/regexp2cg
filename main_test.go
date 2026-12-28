@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"go/parser"
 	"go/token"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -253,6 +256,20 @@ func TestGeneratedQuickExecuteRetainsReferencedCapture(t *testing.T) {
 
 	if got := buf.String(); strings.Contains(got, `ExecuteQuick:`) {
 		t.Fatalf("generated engine emitted a redundant quick executor when every capture is observable:\n%s", got)
+	}
+}
+
+func TestGeneratorHonorsMaxNestingDepth(t *testing.T) {
+	dir := t.TempDir()
+	source := `package example
+import rx "github.com/dlclark/regexp2/v2"
+var re = rx.MustCompile("((a))", rx.OptionMaxNestingDepth(2), rx.OptionMaxNestingDepth(2-1))`
+	if err := os.WriteFile(filepath.Join(dir, "example.go"), []byte(source), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("go", "run", ".", "-path", dir).CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "maximum nesting depth of 1 exceeded") {
+		t.Fatalf("expected nesting depth error, got %v\n%s", err, out)
 	}
 }
 

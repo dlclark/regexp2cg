@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/dlclark/regexp2/v2/syntax"
 )
@@ -50,7 +51,10 @@ func (c *converter) emitExecute(rm *regexpData) {
 	// With NoSearch, FindFirstChar only checks the length. That's sufficient
 	// for the full character set, but a subtraction still needs to be tested.
 	setMatched := root.T == syntax.NtSet && (rm.Tree.FindOptimizations.FindMode != syntax.NoSearch || root.Set.Equals(syntax.AnyClass()))
-	if root.T == syntax.NtMulti || root.T == syntax.NtOne || root.T == syntax.NtNotone || setMatched {
+	// A surrogate can truncate the searchable prefix. Only skip execution
+	// when the search verified the entire literal.
+	multiMatched := root.T == syntax.NtMulti && utf8.RuneCountInString(rm.Tree.FindOptimizations.LeadingPrefix) == len(root.Str)
+	if multiMatched || root.T == syntax.NtOne || root.T == syntax.NtNotone || setMatched {
 		op := "+"
 		if rtl {
 			op = "-"
@@ -677,25 +681,21 @@ func (c *converter) emitExecuteSingleCharLoop(rm *regexpData, node *syntax.Regex
 	if subsequent != nil {
 		literalNode = subsequent.FindStartingLiteralNode(true)
 	}
-	var literalLength int
+	// Include the tail of a multi-rune literal whose first rune is inside the loop.
+	searchEnd := endingPos
+	if literalNode != nil && literalNode.T == syntax.NtMulti {
+		searchEnd = fmt.Sprintf("helpers.Min(len(r.Runtext), %s+%v)", endingPos, len(literalNode.Str)-1)
+	}
 	var indexOfExpr string
 
 	if !rtl &&
 		node.N > 1 && // no point in using IndexOf for small loops, in particular optionals
 		literalNode != nil &&
-		c.tryEmitExecuteIndexOf(rm, literalNode, fmt.Sprintf("r.Runtext[%s:%%s]", startingPos), true, false, &literalLength, &indexOfExpr) {
-		//hack -- if the indexOfExpr comes back it'll be a format string (notice the double %)
-		//for the final index into the slice so we can populate it here
-		//e.g. r.Runtext[startingPos:%s]
+		c.tryEmitExecuteIndexOf(literalNode, "r.Runtext["+startingPos+":"+searchEnd+"]", true, false, &indexOfExpr) {
 		c.writeLineFmt(`if %s >= %s {`, startingPos, endingPos)
 		c.emitExecuteGoto(rm, rm.doneLabel)
 		c.writeLine("}")
 
-		if literalLength > 1 {
-			indexOfExpr = fmt.Sprintf(indexOfExpr, fmt.Sprintf("helpers.Min(len(r.Runtext), %s+%v)", endingPos, literalLength-1))
-		} else {
-			indexOfExpr = fmt.Sprintf(indexOfExpr, endingPos)
-		}
 		c.writeLineFmt("%s = %s", endingPos, indexOfExpr)
 		c.writeLineFmt("if %s < 0 { // miss", endingPos)
 		c.emitExecuteGoto(rm, rm.doneLabel)
@@ -915,7 +915,7 @@ func (c *converter) emitExecuteSingleCharLazy(rm *regexpData, node *syntax.Regex
 			node.T == syntax.NtSetlazy &&
 			node.Set.Equals(syntax.AnyClass()) &&
 			literalNode != nil &&
-			c.tryEmitExecuteIndexOf(rm, literalNode, rm.sliceSpan, false, false, new(int), &indexOfExpr) {
+			c.tryEmitExecuteIndexOf(literalNode, rm.sliceSpan, false, false, &indexOfExpr) {
 			// e.g. ".*?string" with RegexOptions.Singleline
 			// This lazy loop will consume all characters until the subsequent literal. If the subsequent literal
 			// isn't found, the loop fails. We can implement it to just search for that literal.
@@ -1006,6 +1006,10 @@ func (c *converter) emitExecuteSingleCharAtomicLoop(rm *regexpData, node *syntax
 	// Go doesn't support jumping over a variable decl
 	rm.addLocalDec(fmt.Sprint(iterationLocal, " := 0"))
 	var indexOfExpr string
+	searchSpan := rm.sliceSpan
+	if maxIterations != math.MaxInt32 {
+		searchSpan = fmt.Sprintf("%s[:helpers.Min(len(%[1]s), %v)]", rm.sliceSpan, maxIterations)
+	}
 
 	if rtl {
 		c.transferSliceStaticPosToPos(rm, false) // we don't use static position for rtl
@@ -1043,7 +1047,7 @@ func (c *converter) emitExecuteSingleCharAtomicLoop(rm *regexpData, node *syntax
 
 		c.transferSliceStaticPosToPos(rm, false)
 		c.writeLineFmt("%s = len(r.Runtext) - pos", iterationLocal)
-	} else if c.tryEmitExecuteIndexOf(rm, node, "%s", false, true, new(int), &indexOfExpr) {
+	} else if c.tryEmitExecuteIndexOf(node, searchSpan, false, true, &indexOfExpr) {
 		// We can use an IndexOf method to perform the search. If the number of iterations is unbounded, we can just search the whole span.
 		// If, however, it's bounded, we need to slice the span to the min(remainingSpan.Length, maxIterations) so that we don't
 		// search more than is necessary.
@@ -1054,11 +1058,6 @@ func (c *converter) emitExecuteSingleCharAtomicLoop(rm *regexpData, node *syntax
 		// because we wouldn't want to invest in an IndexOf call if we're only going to iterate once.
 		c.transferSliceStaticPosToPos(rm, false)
 
-		if maxIterations != math.MaxInt32 {
-			indexOfExpr = fmt.Sprintf(indexOfExpr, fmt.Sprintf("%s[:helpers.Min(len(%[1]s), %v)]", rm.sliceSpan, maxIterations))
-		} else {
-			indexOfExpr = fmt.Sprintf(indexOfExpr, rm.sliceSpan)
-		}
 		c.writeLineFmt("%s = %s", iterationLocal, indexOfExpr)
 
 		rhs := fmt.Sprintf("len(%s)", rm.sliceSpan)
@@ -1153,7 +1152,7 @@ func (c *converter) emitExecuteSingleCharRepeater(rm *regexpData, node *syntax.R
 	if iterations < syntax.MultiVsRepeaterLimit && node.IsOneFamily() {
 		// This is a repeated case-sensitive character; emit it as a multi in order to get all the optimizations
 		// afforded to a multi, e.g. unrolling the loop with multi-char reads/comparisons at a time.
-		c.emitExecuteMultiCharString(rm, []rune(strings.Repeat(string(node.Ch), iterations)), emitLengthCheck, false, rtl)
+		c.emitExecuteMultiCharString(rm, slices.Repeat([]rune{node.Ch}, iterations), emitLengthCheck, false, rtl)
 		return
 	}
 
@@ -1202,7 +1201,7 @@ func (c *converter) emitExecuteSingleCharRepeater(rm *regexpData, node *syntax.R
 		// and thus similarly validating that everything does.
 		sliceName := fmt.Sprintf("%s[%v:%v]", rm.sliceSpan, rm.sliceStaticPos, rm.sliceStaticPos+iterations)
 		var indexOfExpr string
-		if c.tryEmitExecuteIndexOf(rm, node, sliceName, false, true, new(int), &indexOfExpr) {
+		if c.tryEmitExecuteIndexOf(node, sliceName, false, true, &indexOfExpr) {
 			c.writeLineFmt("if %s >= 0 {", indexOfExpr)
 			c.emitExecuteGoto(rm, rm.doneLabel)
 			c.writeLine("}")
@@ -1270,7 +1269,7 @@ func (c *converter) emitTimeoutCheckIfNeeded(rm *regexpData) {
 }
 
 // tries to create an indexof call for a node
-func (c *converter) tryEmitExecuteIndexOf(rm *regexpData, node *syntax.RegexNode, spanName string, useLast bool, negate bool, literalLength *int, indexOfExpr *string) bool {
+func (c *converter) tryEmitExecuteIndexOf(node *syntax.RegexNode, spanName string, useLast bool, negate bool, indexOfExpr *string) bool {
 	last := ""
 	if useLast {
 		last = "Last"
@@ -1278,7 +1277,6 @@ func (c *converter) tryEmitExecuteIndexOf(rm *regexpData, node *syntax.RegexNode
 
 	if node.T == syntax.NtMulti {
 		*indexOfExpr = fmt.Sprintf("helpers.%sIndexOf(%s, %s)", last, spanName, getRuneSliceLiteral(node.Str))
-		*literalLength = len(node.Str)
 		return true
 	}
 
@@ -1290,7 +1288,6 @@ func (c *converter) tryEmitExecuteIndexOf(rm *regexpData, node *syntax.RegexNode
 			expr = fmt.Sprintf("helpers.%sIndexOfAny1(%s, %s)", last, spanName, getGoLiteral(node.Ch))
 		}
 		*indexOfExpr = expr
-		*literalLength = 1
 		return true
 	}
 
@@ -1302,7 +1299,6 @@ func (c *converter) tryEmitExecuteIndexOf(rm *regexpData, node *syntax.RegexNode
 			expr = fmt.Sprintf("helpers.%sIndexOfAnyExcept1(%s, %s)", last, spanName, getGoLiteral(node.Ch))
 		}
 		*indexOfExpr = expr
-		*literalLength = 1
 		return true
 	}
 
@@ -1327,7 +1323,6 @@ func (c *converter) tryEmitExecuteIndexOf(rm *regexpData, node *syntax.RegexNode
 				expr = fmt.Sprintf("helpers.%sIndexOfAnyInRange(%s, %s, %s)", last, spanName, getGoLiteral(rs[0].First), getGoLiteral(rs[0].Last))
 			}
 			*indexOfExpr = expr
-			*literalLength = 1
 			return true
 		}
 
@@ -1343,6 +1338,9 @@ func (c *converter) tryEmitExecuteIndexOf(rm *regexpData, node *syntax.RegexNode
 				}
 				if len(setChars) == 1 {
 					expr = fmt.Sprintf("helpers.%s1(%s, %s)", method, spanName, getGoLiteral(setChars[0]))
+				} else if hasInvalidRune(setChars) {
+					// Reverse search values require a string. Backtrack one rune at a time.
+					return false
 				} else {
 					expr = fmt.Sprintf("%s.%s(%s)", c.emitSearchValues(setChars, ""), method, spanName)
 				}
@@ -1350,12 +1348,10 @@ func (c *converter) tryEmitExecuteIndexOf(rm *regexpData, node *syntax.RegexNode
 				expr = c.emitIndexOfChars(setChars, negate, spanName)
 			}
 			*indexOfExpr = expr
-			*literalLength = 1
 			return true
 		}
 	}
 
-	*literalLength = 0
 	return false
 }
 

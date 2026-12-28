@@ -260,6 +260,27 @@ func TestUnicodeSurrogatePairs(t *testing.T) {
 	}
 }
 
+func TestSurrogateCodeUnits(t *testing.T) {
+	// Without the Unicode flag each UTF-16 code unit is a separate rune.
+	for _, tc := range []struct {
+		re      *regexp2.Regexp
+		yes, no []rune
+	}{
+		{regexp2.MustCompile(`ab\ud83d`, regexp2.ECMAScript), []rune{'a', 'b', 0xd83d}, []rune{'a', 'b', utf8.RuneError}},
+		{regexp2.MustCompile(`\ude00ab`, regexp2.RightToLeft), []rune{0xde00, 'a', 'b'}, []rune{0xd83d, 'a', 'b'}},
+		{regexp2.MustCompile(`^\ud83d{2}$`, regexp2.ECMAScript), []rune{0xd83d, 0xd83d}, []rune{utf8.RuneError, utf8.RuneError}},
+		{regexp2.MustCompile(`[acegi\ud83d]`), []rune{0xd83d}, []rune{utf8.RuneError}},
+		{regexp2.MustCompile(`^.*[\ud83d\ude00]$`), []rune{'a', 0xde00}, []rune{'a', 0xd83e}},
+		{regexp2.MustCompile(`^.*%\ud83d$`), []rune{'a', '%', 0xd83d}, []rune{'a', '%', 0xde00}},
+		{regexp2.MustCompile(`^[%acegi\ud83d]+$`), []rune{'%', 0xd83d}, []rune{'%', 0xde00}},
+	} {
+		t.Run(tc.re.String(), func(t *testing.T) {
+			checkMatch(t, tc.re, tc.yes, true)
+			checkMatch(t, tc.re, tc.no, false)
+		})
+	}
+}
+
 func TestBorrowedMatchCaptures(t *testing.T) {
 	re := regexp2.MustCompile(`(?<5>a)?b`)
 	input := []rune("ab b")
